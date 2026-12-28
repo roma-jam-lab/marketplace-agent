@@ -104,6 +104,7 @@ class WebDAV:
     def __init__(self, client: DavClient):
         self._client = client
         self._home = (*client.root, "files", client.username)
+        self._discovery_root = (*self._home, *client.share_directory_segments)
 
     def verify_connection(self) -> None:
         result = self._client.propfind(self._home, 0, _RESOURCE)
@@ -130,10 +131,10 @@ class WebDAV:
         return MarketplaceShare(path, owner, _identity(properties, _FILE_ID), int(mask))
 
     def discover_marketplace_shares(self) -> tuple[MarketplaceShare, ...]:
-        """Discover local received mounts at the service account's files root."""
-        results = self._client.propfind(self._home, 1, *_SHARE_PROPERTIES)
-        if not _is_collection(results.pop(self._home)):
-            raise ResponseError("Nextcloud files home is not a collection.")
+        """Discover local received mounts directly under the configured discovery directory."""
+        results = self._client.propfind(self._discovery_root, 1, *_SHARE_PROPERTIES)
+        if not _is_collection(results.pop(self._discovery_root)):
+            raise ResponseError("The share discovery directory is not a collection.")
         shares = []
         identities = set()
         for path, properties in results.items():
@@ -166,8 +167,8 @@ class WebDAV:
         return share
 
     def _check_scope(self, authorization):
-        if authorization.path[:-1] != self._home:
-            raise AccessError("The authorized share must be directly under the files home.")
+        if authorization.path[:-1] != self._discovery_root:
+            raise AccessError("The authorized share must be directly under the discovery directory.")
 
     def validate_read_only(self, authorization: ShareAuthorization) -> MarketplaceShare:
         self._check_scope(authorization)
