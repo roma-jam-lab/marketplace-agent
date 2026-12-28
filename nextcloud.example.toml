@@ -1,0 +1,3 @@
+server_url = "<HTTPS_NEXTCLOUD_BASE_URL>"
+username = "<NEXTCLOUD_ACCOUNT_USERNAME>"
+pass_entry = "<LOCAL_PASSWORD_STORE_ENTRY>"

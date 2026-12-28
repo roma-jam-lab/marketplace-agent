@@ -20,6 +20,12 @@ Identity verification, share authorization, and recipient resolution are determi
 | Telegram service | Guide onboarding, accept bot updates, and send results only to the verified chat associated with the job owner. |
 | Agent skills | Interpret photos, propose edits, ask for missing product facts, and draft listings. The deterministic components execute operations and enforce access rules. |
 
+### Nextcloud adapters
+
+The Python adapters share a certificate-verifying HTTPS transport limited to DAV reads. WebDAV identifies incoming local shares from mount metadata. It rechecks the approved mount path, owner ID, file ID, and read-only permission mask before listing photos and before publishing a local copy. Downloads use the current file ETag and a byte limit. Each job workspace is bound to the exact share authorization supplied by the calling workflow. The calling workflow is responsible for establishing that authorization.
+
+CardDAV identifies the Accounts collection by its reserved per-account path and system principal. It queries that book by UID and requires one exact, case-sensitive match. Contact details and notes stay in deterministic application code. Notes are user-controlled profile data and confer no permissions or identity bindings.
+
 ### Planned skills
 
 | Skill | Role |
