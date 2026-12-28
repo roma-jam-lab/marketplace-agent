@@ -22,11 +22,19 @@ python -m pip install -e '.[test]'
 python -m pytest
 ```
 
-The standard library handles HTTPS, subprocesses, and local files. `defusedxml` rejects unsafe XML constructs in DAV responses, and `vobject` parses vCard properties, folding, and escapes. The optional `test` extra installs pytest. Tests use synthetic data and mocked HTTP responses.
+The standard library handles HTTPS, environment configuration, and local files. `defusedxml` rejects unsafe XML constructs in DAV responses, and `vobject` parses vCard properties, folding, and escapes. The optional `test` extra installs pytest. Tests use synthetic data and mocked HTTP responses.
 
 ## Nextcloud configuration
 
-Copy [nextcloud.example.toml](nextcloud.example.toml) to `nextcloud.local.toml`, which Git ignores, or keep the local configuration outside the checkout. Supply the HTTPS installation base URL, including any deployment subpath, the service account username, and the identifier of an existing local `pass` entry. Place the Nextcloud app password on the first line of that entry. The runtime can also accept a custom local `CredentialProvider` that implements `get_password()`. Keep passwords out of configuration files. HTTPS uses the host's default certificate trust store and rejects redirects.
+Inject settings into the service process environment privately. Supply the app password from an approved secret store and keep credential values out of the checkout, shell history, and logs.
+
+| Variable | Value |
+| --- | --- |
+| `NEXTCLOUD_URL` | Required. `<HTTPS_NEXTCLOUD_BASE_URL>`, including any installation subpath. |
+| `NEXTCLOUD_USERNAME` | Required. `<SERVICE_ACCOUNT_USERNAME>`. |
+| `NEXTCLOUD_PASSWORD` | Required. `<NEXTCLOUD_APP_PASSWORD>`. |
+
+`load_config()` validates the required environment variables and returns an environment-backed credential provider. To discover shares under a different directory, call `load_config(share_dir="Shared")`. Use a path relative to the files home, with literal directory names separated by `/`. The default is the files home. Discovery checks only immediate children of the selected directory. Callers that construct `NextcloudConfig` directly can supply a custom local `CredentialProvider` implementing `get_password()`. HTTPS uses the host's default certificate trust store and rejects redirects.
 
 ## Nextcloud interfaces
 
@@ -34,15 +42,15 @@ Import these interfaces from `marketplace_agent.nextcloud`.
 
 | Interface | Use |
 | --- | --- |
-| `load_config(path)`, `DavClient(config, credentials)` | Load local settings and construct the shared read-only HTTPS transport. |
+| `load_config()`, `DavClient(config, credentials)` | Load private runtime settings and construct the shared read-only HTTPS transport. |
 | `WebDAV.verify_connection()` | Verify access to the configured account's DAV files home. |
-| `WebDAV.discover_marketplace_shares()` | Enumerate received local Marketplace folder mounts directly under the files home. Each result includes the mount path, authoritative owner account ID, file ID, and permission mask. |
+| `WebDAV.discover_marketplace_shares()` | Enumerate received local Marketplace folder mounts directly under the configured discovery directory. Each result includes the mount path, authoritative owner account ID, file ID, and permission mask. |
 | `ShareAuthorization(path, owner_id, file_id)`, `WebDAV.validate_read_only(authorization)` | Supply the exact share approved by the calling workflow and verify that it still grants read-only access. A discovery result alone carries no job authorization. |
 | `WebDAV.list_images(authorization)` | List immediate JPEG, PNG, WebP, HEIC, and HEIF files with matching DAV media types inside the authorized share. |
 | `JobWorkspace(root, authorization)`, `WebDAV.download_image(authorization, file_id, workspace)` | Create a fresh private job directory and download a bounded copy by file ID. Use a service-owned root with mode `0700` outside the checkout and trusted parent directories. The copy preserves the remote filename and an existing destination causes the download to fail. The caller manages workspace retention. |
 | `CardDAV.discover_address_books()`, `CardDAV.locate_accounts_book()` | Enumerate available books and identify the system Accounts book using its reserved per-account collection and system principal. |
 | `CardDAV.get_account_profile(account_id)`, `parse_account_vcard(data)` | Retrieve the exact account UID and parse local profile fields including notes. Keep the data out of model context and logs. Profile notes carry no identity or authorization authority. |
 
-`NextcloudError` is the base exception for expected integration failures. Share owner IDs identify the folder owner. Uploader identity remains unknown. Approve live integration testing with the deployment owner before running it.
+`NextcloudError` is the base exception for expected integration failures. Share owner IDs identify the folder owner. Uploader identity remains unknown. For deployment compatibility checks, follow the [manual Nextcloud verification procedure](docs/nextcloud-verification.md) after obtaining explicit owner approval.
 
 See the protocol references for [Nextcloud WebDAV metadata](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/basic.html) and the [Nextcloud system address book](https://docs.nextcloud.com/server/stable/admin_manual/occ_database.html).

@@ -1,7 +1,5 @@
-import subprocess
-import tomllib
+import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -18,35 +16,29 @@ class CredentialProvider(Protocol):
     def get_password(self) -> str: ...
 
 
-@dataclass(frozen=True, repr=False)
-class PassCredentialProvider:
-    entry: str
+def _required_environment(name: str) -> str:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        raise ConfigurationError(f"Set the required environment variable {name}.")
+    if any(ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF for char in value):
+        raise ConfigurationError(f"Invalid value for environment variable {name}.")
+    return value
 
+
+class EnvironmentCredentialProvider:
     def get_password(self) -> str:
-        if not self.entry or self.entry.startswith("-") or "\x00" in self.entry:
-            raise ConfigurationError("Invalid password-store entry.")
-        try:
-            result = subprocess.run(
-                ["pass", "show", self.entry],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                timeout=15,
-                check=True,
-            )
-        except (OSError, ValueError, subprocess.SubprocessError):
-            raise ConfigurationError("Could not read the local credential.") from None
-        lines = result.stdout.splitlines()
-        if not lines or not lines[0].strip():
-            raise ConfigurationError("The password-store entry is empty.")
-        return lines[0]
+        return _required_environment("NEXTCLOUD_PASSWORD")
 
 
 @dataclass(frozen=True, repr=False)
 class NextcloudConfig:
     server_url: str
     username: str
+    share_dir: str = ""
+
+    @property
+    def share_directory_segments(self) -> tuple[str, ...]:
+        return tuple(self.share_dir.split("/")) if self.share_dir else ()
 
     def __post_init__(self):
         try:
@@ -69,15 +61,20 @@ class NextcloudConfig:
         if any(ord(char) < 32 or ord(char) == 127 for char in self.username):
             raise ConfigurationError("Invalid Nextcloud username.")
 
+        for segment in self.share_directory_segments:
+            if (
+                not segment or segment in {".", ".."} or segment != segment.strip()
+                or any(char in segment for char in "\\%:")
+                or any(ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF for char in segment)
+            ):
+                raise ConfigurationError("share_dir must be a relative directory path.")
 
-def load_config(path: Path) -> tuple[NextcloudConfig, PassCredentialProvider]:
-    try:
-        with path.open("rb") as source:
-            data = tomllib.load(source)
-        if set(data) != {"server_url", "username", "pass_entry"}:
-            raise ValueError
-        if not all(isinstance(value, str) for value in data.values()):
-            raise ValueError
-        return NextcloudConfig(data["server_url"], data["username"]), PassCredentialProvider(data["pass_entry"])
-    except (OSError, ValueError):
-        raise ConfigurationError("Could not read the Nextcloud configuration.") from None
+
+def load_config(*, share_dir: str = "") -> tuple[NextcloudConfig, EnvironmentCredentialProvider]:
+    config = NextcloudConfig(
+        _required_environment("NEXTCLOUD_URL"),
+        _required_environment("NEXTCLOUD_USERNAME"),
+        share_dir=share_dir,
+    )
+    _required_environment("NEXTCLOUD_PASSWORD")
+    return config, EnvironmentCredentialProvider()

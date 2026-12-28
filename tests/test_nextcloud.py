@@ -1,7 +1,7 @@
 import http.client
 from email.message import Message
 from io import BytesIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree as ET
 
@@ -12,7 +12,7 @@ from marketplace_agent.nextcloud import (
     NetworkError, NextcloudConfig, NotFoundError, ResponseError,
     ShareAuthorization, WebDAV, parse_account_vcard,
 )
-from marketplace_agent.nextcloud.config import ConfigurationError, PassCredentialProvider, load_config
+from marketplace_agent.nextcloud.config import ConfigurationError, load_config
 from marketplace_agent.nextcloud.dav import CARD, DAV, NC, OC, OCS
 
 ROOT = "/installation/remote.php/dav"
@@ -323,20 +323,108 @@ def test_malformed_vcard_errors_are_sanitized(data):
         parse_account_vcard(data)
 
 
-def test_config_and_pass_use_local_entry(tmp_path):
-    config_file = tmp_path / "nextcloud.local.toml"
-    config_file.write_text(
-        'server_url = "https://nextcloud.invalid"\nusername = "synthetic-service"\n'
-        'pass_entry = "synthetic-entry"\n',
-    )
-    config, provider = load_config(config_file)
+@pytest.fixture
+def nextcloud_environment(monkeypatch):
+    monkeypatch.setenv("NEXTCLOUD_URL", "https://nextcloud.invalid/installation")
+    monkeypatch.setenv("NEXTCLOUD_USERNAME", "synthetic-service")
+    monkeypatch.setenv("NEXTCLOUD_PASSWORD", "synthetic-secret")
+    return monkeypatch
+
+
+def test_environment_config_defaults_to_files_home(nextcloud_environment):
+    config, provider = load_config()
+    assert config.server_url == "https://nextcloud.invalid/installation"
     assert config.username == "synthetic-service"
-    with patch("marketplace_agent.nextcloud.config.subprocess.run") as run:
-        run.return_value.stdout = "synthetic-secret\nmetadata"
-        assert provider.get_password() == "synthetic-secret"
-        assert run.call_args.args[0] == ["pass", "show", "synthetic-entry"]
-    with pytest.raises(ConfigurationError):
-        PassCredentialProvider("--invalid").get_password()
+    assert config.share_directory_segments == ()
+    assert provider.get_password() == "synthetic-secret"
+    assert "synthetic-secret" not in repr(provider)
+
+
+@pytest.mark.parametrize("name", ["NEXTCLOUD_URL", "NEXTCLOUD_USERNAME", "NEXTCLOUD_PASSWORD"])
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_required_environment_fails_safely(nextcloud_environment, name, value):
+    if value is None:
+        nextcloud_environment.delenv(name)
+    else:
+        nextcloud_environment.setenv(name, value)
+    with pytest.raises(ConfigurationError, match=name) as error:
+        load_config()
+    assert "synthetic-secret" not in str(error.value)
+
+
+def test_password_with_control_data_is_rejected_without_disclosure(nextcloud_environment):
+    nextcloud_environment.setenv("NEXTCLOUD_PASSWORD", "synthetic-secret\nextra")
+    with pytest.raises(ConfigurationError, match="NEXTCLOUD_PASSWORD") as error:
+        load_config()
+    assert "synthetic-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("path", [
+    "/absolute", "//absolute", ".", "..", "one/../two", "one/./two",
+    "one//two", "one/", "one/%2e%2e", "one/%2Ftwo", "one\\two", "one/ two ", "one/\ntwo",
+])
+def test_invalid_discovery_directory_is_rejected(nextcloud_environment, path):
+    with pytest.raises(ConfigurationError, match="share_dir"):
+        load_config(share_dir=path)
+
+
+@pytest.fixture
+def nested_connection(nextcloud_environment):
+    config, credentials = load_config(share_dir="Incoming Shares/Listing Jobs")
+    client = DavClient(config, credentials)
+    client._opener = Mock()
+    scope = HOME + "/Incoming%20Shares/Listing%20Jobs"
+    return WebDAV(client), client._opener.open, scope
+
+
+def test_nested_discovery_lists_and_downloads_only_authorized_images(nested_connection, tmp_path):
+    webdav, respond, scope = nested_connection
+    folder = scope + "/Marketplace"
+    photo = folder + "/test%20photo.jpg"
+    respond.side_effect = [
+        dav_reply((scope + "/", {DAV + "resourcetype": COLLECTION}), (folder, folder_properties())),
+        dav_reply((folder, folder_properties())),
+        dav_reply((folder, folder_properties()), (photo, file_properties())),
+        Reply(b"test", 200, ETag='"synthetic-tag"', **{"Content-Type": "image/jpeg"}),
+        dav_reply((folder, folder_properties())),
+    ]
+    share, = webdav.discover_marketplace_shares()
+    assert (share.owner_id, share.file_id, share.permissions) == (OWNER, "101", 1)
+    assert share.path[-3:] == ("Incoming Shares", "Listing Jobs", "Marketplace")
+    authorization = ShareAuthorization(share.path, OWNER, "101")
+    workspace = JobWorkspace(tmp_path, authorization)
+    assert webdav.download_image(authorization, "102", workspace).read_bytes() == b"test"
+    requests = [call.args[0] for call in respond.call_args_list]
+    assert requests[0].full_url.endswith(scope + "/")
+    assert requests[0].get_header("Depth") == "1"
+    assert requests[3].full_url.endswith(photo)
+
+
+@pytest.mark.parametrize("relative", [
+    "/Marketplace", "/Incoming%20Shares/Other/Marketplace",
+    "/Incoming%20Shares/Listing%20Jobs/Deep/Marketplace",
+])
+def test_nested_discovery_rejects_out_of_scope_response(nested_connection, relative):
+    webdav, respond, scope = nested_connection
+    respond.return_value = dav_reply(
+        (scope, {DAV + "resourcetype": COLLECTION}), (HOME + relative, folder_properties()),
+    )
+    with pytest.raises(ResponseError, match="requested depth"):
+        webdav.discover_marketplace_shares()
+
+
+@pytest.mark.parametrize("suffix", [
+    ("Marketplace",),
+    ("Incoming Shares", "Other", "Marketplace"),
+    ("Incoming Shares", "Listing Jobs", "Deep", "Marketplace"),
+    ("Incoming Shares", "Listing Jobs", ".."),
+])
+def test_nested_authorization_rejects_out_of_scope_or_unsafe_paths(nested_connection, suffix):
+    webdav, respond, _ = nested_connection
+    authorization = ShareAuthorization((*AUTH.path[:-1], *suffix), OWNER, "101")
+    with pytest.raises((AccessError, ResponseError)):
+        webdav.list_images(authorization)
+    respond.assert_not_called()
 
 
 @pytest.mark.parametrize("url", [

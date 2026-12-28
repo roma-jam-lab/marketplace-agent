@@ -99,6 +99,7 @@ class DavClient:
             self.username = safe_segment(config.username)
         except ResponseError:
             raise ConfigurationError("Invalid Nextcloud configuration path.") from None
+        self.share_directory_segments = config.share_directory_segments
         self._credentials = credentials
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.load_default_certs()
