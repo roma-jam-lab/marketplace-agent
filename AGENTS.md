@@ -8,3 +8,20 @@
 - Enforce per-user isolation in deterministic software. Keep identity verification and recipient resolution outside the AI model. Resolve delivery through a verified Nextcloud account ID and Telegram chat ID.
 - Access shared Marketplace folders read-only and preserve originals. Write derived images only to the owner's isolated workspace.
 - Generate concise English and German listing drafts grounded in photos and user-provided product facts. Ask for missing facts when needed. Publication on Vinted and eBay is manual.
+
+## Engineering principles
+
+- Follow KISS (Keep It Simple) and YAGNI (You Aren't Gonna Need It).
+- Implement only functionality required by the current task and approved project requirements.
+- Prefer verified, working approaches over speculative implementations.
+- Reuse existing validated interfaces and protocol behavior whenever possible.
+- Introduce dependencies, abstractions, configuration options and metadata requirements only when justified.
+- Do not implement future features unless explicitly requested.
+- Ask for clarification when requirements are ambiguous.
+- Simplify existing implementations when appropriate, without weakening security or correctness.
+
+## Integration verification
+
+- Base external API integrations on documented and empirically verified protocol behavior.
+- Do not treat successful mocked tests as proof of compatibility with real external services.
+- Use synthetic fixtures reflecting observed behavior, without exposing private deployment information.
