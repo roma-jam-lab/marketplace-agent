@@ -3,7 +3,7 @@ from xml.etree import ElementTree as ET
 
 import vobject
 
-from .dav import CARD, DAV, DavClient, NotFoundError, ResponseError, property_text
+from .dav import CARD, DAV, DavClient, NotFoundError, ResponseError, property_element, property_text
 
 
 @dataclass(frozen=True, repr=False)
@@ -70,22 +70,30 @@ class CardDAV:
 
     @staticmethod
     def _is_address_book(properties):
-        resource = properties.get(DAV + "resourcetype")
-        if resource is None:
-            raise ResponseError("Missing CardDAV resource type.")
+        resource = property_element(properties, DAV + "resourcetype")
+        if resource.attrib or (resource.text or "").strip() or len(resource.findall(CARD + "addressbook")) > 1:
+            raise ResponseError("Malformed DAV property d:resourcetype.")
         return resource.find(CARD + "addressbook") is not None
 
     def locate_accounts_book(self) -> AddressBook:
         properties = self._discover().get(self._system_alias)
         if properties is None:
             raise NotFoundError("The Accounts address book is unavailable.")
-        owner = properties.get(DAV + "owner")
+        if not self._is_address_book(properties):
+            raise ResponseError("Expected an Accounts address book (d:resourcetype).")
+        owner = property_element(properties, DAV + "owner")
         if (
-            not self._is_address_book(properties)
-            or owner is None or len(owner) != 1 or owner[0].tag != DAV + "href"
-            or len(owner[0]) or self._client.href_path(owner[0].text) != self._system_principal
+            owner.attrib or (owner.text or "").strip() or len(owner) != 1
+            or owner[0].tag != DAV + "href" or len(owner[0]) or owner[0].attrib
+            or (owner[0].tail or "").strip()
         ):
-            raise ResponseError("Could not establish the system Accounts address book identity.")
+            raise ResponseError("Malformed DAV property d:owner.")
+        try:
+            principal = self._client.href_path(owner[0].text)
+        except ResponseError:
+            raise ResponseError("Malformed DAV property d:owner.") from None
+        if principal != self._system_principal:
+            raise ResponseError("Expected the system principal in DAV property d:owner.")
         return AddressBook(
             self._system_alias, property_text(properties, DAV + "displayname", required=False),
         )
@@ -96,6 +104,7 @@ class CardDAV:
         ):
             raise ResponseError("Invalid account ID.")
         book = self.locate_accounts_book()
+        # Nextcloud puts the account ID in UID. Resource names depend on the account backend.
         query = ET.Element(CARD + "addressbook-query")
         ET.SubElement(ET.SubElement(query, DAV + "prop"), CARD + "address-data")
         filter_element = ET.SubElement(query, CARD + "filter")

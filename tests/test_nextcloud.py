@@ -472,3 +472,104 @@ def test_opener_verifies_tls_and_refuses_redirects():
     redirects = next(handler for handler in client._opener.handlers if isinstance(handler, NoRedirect))
     assert tls.check_hostname and tls.verify_mode == ssl.CERT_REQUIRED
     assert redirects.redirect_request(None, None, 302, "", {}, "https://other.invalid") is None
+
+
+@pytest.mark.parametrize("value", [None, "false", "0"])
+def test_successful_local_federation_property(connection, value):
+    client, respond = connection
+    # Match the read-only mask and the separate DAV capability flags sent by Nextcloud.
+    properties = folder_properties() | {
+        NC + "is-federated": value, OC + "permissions": "SGDNV",
+        OC + "owner-display-name": "Synthetic Owner",
+    }
+    respond.side_effect = [
+        dav_reply((HOME, {DAV + "resourcetype": COLLECTION}), (FOLDER, properties)),
+        dav_reply((FOLDER, properties)),
+    ]
+    webdav = WebDAV(client)
+    share, = webdav.discover_marketplace_shares()
+    assert webdav.validate_read_only(AUTH) == share
+
+
+@pytest.mark.parametrize(("value", "error", "diagnostic"), [
+    ("true", AccessError, "Federated shares are unsupported"),
+    ("1", AccessError, "Federated shares are unsupported"),
+    ("synthetic-private-value", ResponseError, "Unsupported boolean"),
+    (" ", ResponseError, "Unsupported boolean"),
+    (ET.Element(NC + "unexpected"), ResponseError, "Malformed"),
+])
+def test_federation_property_rejects_nonlocal_or_invalid_values(connection, value, error, diagnostic):
+    client, respond = connection
+    respond.return_value = dav_reply((FOLDER, folder_properties() | {NC + "is-federated": value}))
+    with pytest.raises(error, match=diagnostic) as caught:
+        WebDAV(client).validate_read_only(AUTH)
+    assert "nc:is-federated" in str(caught.value)
+    assert "synthetic-private-value" not in str(caught.value)
+
+
+def add_propstat(reply, tag, status):
+    document = ET.fromstring(reply.getvalue())
+    propstat = ET.SubElement(document[-1], DAV + "propstat")
+    ET.SubElement(ET.SubElement(propstat, DAV + "prop"), tag)
+    ET.SubElement(propstat, DAV + "status").text = f"HTTP/1.1 {status} Synthetic"
+    return Reply(ET.tostring(document))
+
+
+@pytest.mark.parametrize(("status", "error", "diagnostic"), [
+    (None, ResponseError, "Missing DAV property nc:is-federated"),
+    (404, ResponseError, "Unavailable DAV property nc:is-federated"),
+    (403, AccessError, "nc:is-federated"),
+    (200, ResponseError, "Ambiguous DAV property nc:is-federated"),
+])
+def test_missing_failed_or_ambiguous_federation_property(connection, status, error, diagnostic):
+    client, respond = connection
+    properties = folder_properties()
+    if status != 200:
+        del properties[NC + "is-federated"]
+    response = dav_reply((FOLDER, properties))
+    respond.return_value = add_propstat(response, NC + "is-federated", status) if status else response
+    with pytest.raises(error, match=diagnostic):
+        WebDAV(client).validate_read_only(AUTH)
+
+
+def test_optional_share_metadata_can_be_unavailable(connection):
+    client, respond = connection
+    properties = folder_properties()
+    del properties[NC + "original-displayname"]
+    mount = HOME + "/Marketplace"
+    authorization = ShareAuthorization((*AUTH.path[:-1], "Marketplace"), OWNER, "101")
+    for entries in (
+        ((HOME, {DAV + "resourcetype": COLLECTION}), (mount, properties)),
+        ((mount, properties),),
+    ):
+        response = add_propstat(dav_reply(*entries), NC + "original-displayname", 404)
+        response = add_propstat(response, NC + "hide-download", 404)
+        if len(entries) == 2:
+            discovery = response
+    respond.side_effect = [discovery, response]
+    webdav = WebDAV(client)
+    share, = webdav.discover_marketplace_shares()
+    assert webdav.validate_read_only(authorization) == share
+
+
+def test_empty_owner_property_remains_invalid(connection):
+    client, respond = connection
+    respond.return_value = dav_reply((FOLDER, folder_properties() | {OC + "owner-id": None}))
+    with pytest.raises(ResponseError, match="Empty DAV property oc:owner-id"):
+        WebDAV(client).validate_read_only(AUTH)
+
+
+def test_system_vcard_uid_identifies_account_independently_of_href(connection):
+    client, respond = connection
+    respond.side_effect = [
+        address_books_reply(),
+        dav_reply(
+            (SYSTEM + "/synthetic-backend-a%3Aother.vcf",
+             {CARD + "address-data": card().replace("VERSION:3.0", "VERSION:4.0")}),
+            (SYSTEM + f"/synthetic-backend-b%3A{OWNER}.vcf",
+             {CARD + "address-data": card("different-synthetic-owner")}),
+        ),
+    ]
+    profile = CardDAV(client).get_account_profile(OWNER)
+    assert profile.account_id == OWNER
+    assert profile.notes == ("First, line\nSecondcontinued",)
