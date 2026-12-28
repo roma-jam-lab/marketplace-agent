@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile, mkdtemp
 
 from .dav import (
     DAV, NC, OC, OCS, AccessError, DavClient, DownloadError, NotFoundError,
-    ResponseError, property_text,
+    ResponseError, property_element, property_label, property_text,
 )
 
 _RESOURCE = DAV + "resourcetype"
@@ -87,17 +87,35 @@ class ImageFile:
 
 
 def _is_collection(properties):
-    resource = properties.get(_RESOURCE)
-    if resource is None:
-        raise ResponseError("Missing DAV resource type.")
-    return resource.find(DAV + "collection") is not None
+    resource = property_element(properties, _RESOURCE)
+    markers = resource.findall(DAV + "collection")
+    if resource.attrib or (resource.text or "").strip() or len(markers) > 1:
+        raise ResponseError("Malformed DAV property d:resourcetype.")
+    if not markers:
+        return False
+    marker = markers[0]
+    if marker.attrib or len(marker) or (marker.text or "").strip() or (marker.tail or "").strip():
+        raise ResponseError("Malformed collection marker in DAV property d:resourcetype.")
+    return True
 
 
 def _identity(properties, name):
     value = property_text(properties, name)
     if value != value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise ResponseError("Invalid DAV identity.")
+        raise ResponseError(f"Malformed DAV property {property_label(name)}.")
     return value
+
+
+def _is_federated(properties):
+    element = property_element(properties, _FEDERATED)
+    if len(element) or element.attrib:
+        raise ResponseError("Malformed DAV property nc:is-federated.")
+    # Sabre serializes PHP false as an empty successful property.
+    if element.text in {None, "", "false", "0"}:
+        return False
+    if element.text in {"true", "1"}:
+        return True
+    raise ResponseError("Unsupported boolean for DAV property nc:is-federated.")
 
 
 class WebDAV:
@@ -113,21 +131,20 @@ class WebDAV:
 
     def _inspect(self, path, properties):
         if not _is_collection(properties) or property_text(properties, _MOUNT) != "shared":
-            raise AccessError("The resource is not a received folder share.")
-        if (
-            property_text(properties, _MOUNT_ROOT) != "true"
-            or property_text(properties, _FEDERATED) != "false"
-        ):
-            raise AccessError("Expected a local share mount root.")
+            raise AccessError("Expected a received folder share (d:resourcetype, nc:mount-type).")
+        if property_text(properties, _MOUNT_ROOT) != "true":
+            raise AccessError("Expected a share mount root (nc:is-mount-root).")
+        if _is_federated(properties):
+            raise AccessError("Federated shares are unsupported (nc:is-federated).")
         original = property_text(properties, _ORIGINAL_NAME, required=False)
         if (original or path[-1]) != "Marketplace":
-            raise AccessError("The share is not a Marketplace folder.")
+            raise AccessError("Expected a Marketplace folder (nc:original-displayname or DAV href).")
         owner = _identity(properties, _OWNER)
         if owner == self._client.username:
-            raise AccessError("The received share has no distinct owner.")
+            raise AccessError("The received share has no distinct owner (oc:owner-id).")
         mask = property_text(properties, _PERMISSIONS)
         if not re.fullmatch(r"[0-9]{1,3}", mask):
-            raise ResponseError("Invalid share permission mask.")
+            raise ResponseError("Malformed permission mask in DAV property ocs:share-permissions.")
         return MarketplaceShare(path, owner, _identity(properties, _FILE_ID), int(mask))
 
     def discover_marketplace_shares(self) -> tuple[MarketplaceShare, ...]:
@@ -140,9 +157,9 @@ class WebDAV:
         for path, properties in results.items():
             if not _is_collection(properties):
                 continue
-            mount = properties.get(_MOUNT)
-            if mount is None or len(mount):
-                raise ResponseError("Missing or invalid folder mount type.")
+            mount = property_element(properties, _MOUNT)
+            if len(mount) or mount.attrib:
+                raise ResponseError("Malformed DAV property nc:mount-type.")
             if mount.text != "shared":
                 continue
             original = property_text(properties, _ORIGINAL_NAME, required=False)
@@ -150,7 +167,7 @@ class WebDAV:
                 continue
             share = self._inspect(path, properties)
             if share.file_id in identities:
-                raise ResponseError("Ambiguous Marketplace share identity.")
+                raise ResponseError("Ambiguous Marketplace share identity (oc:fileid).")
             identities.add(share.file_id)
             shares.append(share)
         return tuple(shares)
@@ -158,12 +175,14 @@ class WebDAV:
     def _validate(self, authorization, properties):
         share = self._inspect(authorization.path, properties)
         if (share.owner_id, share.file_id) != (authorization.owner_id, authorization.file_id):
-            raise AccessError("The share no longer matches the authorized owner and file ID.")
+            raise AccessError("Share identity changed (oc:owner-id or oc:fileid).")
         if share.permissions != 1:
-            raise AccessError("The share must grant read-only permissions.")
+            raise AccessError("The share must grant read-only permissions (ocs:share-permissions).")
         hide_download = property_text(properties, _HIDE_DOWNLOAD, required=False)
+        if hide_download == "true":
+            raise AccessError("The share does not permit downloads (nc:hide-download).")
         if hide_download not in {None, "false"}:
-            raise AccessError("The share does not permit downloads.")
+            raise AccessError("Unsupported boolean for DAV property nc:hide-download.")
         return share
 
     def _check_scope(self, authorization):
@@ -189,22 +208,23 @@ class WebDAV:
             media_type = _IMAGES.get(Path(path[-1]).suffix.lower())
             if _is_collection(properties) or media_type is None:
                 continue
-            if (
-                _identity(properties, _OWNER) != authorization.owner_id
-                or property_text(properties, _MOUNT) != "shared"
-                or property_text(properties, _MOUNT_ROOT) != "false"
-                or property_text(properties, _PERMISSIONS) != "1"
+            for name, expected in (
+                (_OWNER, authorization.owner_id), (_MOUNT, "shared"),
+                (_MOUNT_ROOT, "false"), (_PERMISSIONS, "1"),
             ):
-                raise AccessError("Image is outside the authorized read-only share.")
+                if property_text(properties, name) != expected:
+                    raise AccessError(f"Image failed share validation ({property_label(name)}).")
             if property_text(properties, DAV + "getcontenttype") != media_type:
-                raise ResponseError("Unexpected image media type.")
+                raise ResponseError("Unsupported image media type in DAV property d:getcontenttype.")
             size = property_text(properties, DAV + "getcontentlength")
             etag = property_text(properties, DAV + "getetag")
-            if not re.fullmatch(r"[0-9]{1,18}", size) or not re.fullmatch(r'"[\x21\x23-\x7e]+"', etag):
-                raise ResponseError("Invalid image size or entity tag.")
+            if not re.fullmatch(r"[0-9]{1,18}", size):
+                raise ResponseError("Malformed DAV property d:getcontentlength.")
+            if not re.fullmatch(r'"[\x21\x23-\x7e]+"', etag):
+                raise ResponseError("Malformed DAV property d:getetag.")
             file_id = _identity(properties, _FILE_ID)
             if file_id in file_ids:
-                raise ResponseError("Ambiguous image file identity.")
+                raise ResponseError("Ambiguous image file identity (oc:fileid).")
             file_ids.add(file_id)
             images.append(ImageFile(path, file_id, int(size), etag, media_type))
         return tuple(images)

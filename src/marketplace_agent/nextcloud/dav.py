@@ -72,12 +72,38 @@ def path_segments(path):
         raise ResponseError("Invalid DAV path encoding.") from None
 
 
-def property_text(properties, name, *, required=True):
+class DavProperties(dict):
+    def __init__(self):
+        super().__init__()
+        self.unavailable = set()
+
+
+def property_label(name):
+    for namespace, prefix in ((DAV, "d"), (OC, "oc"), (NC, "nc"), (OCS, "ocs"), (CARD, "card")):
+        if name.startswith(namespace):
+            return f"{prefix}:{name.removeprefix(namespace)}"
+    return "unknown"
+
+
+def property_element(properties, name, *, required=True):
     element = properties.get(name)
-    if element is None and not required:
+    if element is None and required:
+        label = property_label(name)
+        if name in properties.unavailable:
+            raise ResponseError(f"Unavailable DAV property {label} (HTTP 404).")
+        raise ResponseError(f"Missing DAV property {label}.")
+    return element
+
+
+def property_text(properties, name, *, required=True):
+    element = property_element(properties, name, required=required)
+    if element is None:
         return None
-    if element is None or len(element) or not element.text or not element.text.strip():
-        raise ResponseError("Missing or invalid DAV property.")
+    label = property_label(name)
+    if len(element) or element.attrib:
+        raise ResponseError(f"Malformed DAV property {label}.")
+    if not element.text or not element.text.strip():
+        raise ResponseError(f"Empty DAV property {label}.")
     return element.text
 
 
@@ -203,6 +229,8 @@ class DavClient:
             raise ResponseError("Malformed DAV XML.") from None
         if document.tag != DAV + "multistatus":
             raise ResponseError("Expected a DAV multistatus response.")
+        requested = body.find(DAV + "prop")
+        requested_names = {prop.tag for prop in requested} if requested is not None else set()
         results = {}
         for element in document:
             if element.tag == DAV + "responsedescription":
@@ -223,7 +251,7 @@ class DavClient:
             propstats = element.findall(DAV + "propstat")
             if not propstats:
                 raise ResponseError("Missing DAV property status.")
-            properties = {}
+            properties = DavProperties()
             seen = set()
             for propstat in propstats:
                 statuses = propstat.findall(DAV + "status")
@@ -232,12 +260,20 @@ class DavClient:
                     raise ResponseError("Missing or ambiguous DAV property status.")
                 code = status_code(statuses[0])
                 if code not in {200, 404}:
-                    raise self._http_error(code)
+                    error = self._http_error(code)
+                    labels = sorted({property_label(child.tag) for child in props[0] if child.tag in requested_names})
+                    if labels:
+                        raise type(error)(f"{error} DAV properties: {', '.join(labels)}.")
+                    raise error
                 for child in props[0]:
                     if child.tag in seen:
+                        if child.tag in requested_names:
+                            raise ResponseError(f"Ambiguous DAV property {property_label(child.tag)}.")
                         raise ResponseError("Ambiguous DAV property.")
                     seen.add(child.tag)
                     if code == 200:
                         properties[child.tag] = child
+                    else:
+                        properties.unavailable.add(child.tag)
             results[item] = properties
         return results
