@@ -1,8 +1,8 @@
 # Roadmap
 
 1. **Infrastructure.** Define storage, messaging, and credential requirements.
-2. **Project foundation — in progress.** Establish the project scope, architecture, development rules, and roadmap in PR #1.
-3. **Nextcloud integration.** Discover read-only Marketplace shares, resolve folder owners without inferring who uploaded individual files, and download copies into isolated job workspaces.
+2. **Project foundation.** Establish the project scope, architecture, development rules, Python package, and pytest suite.
+3. **Nextcloud integration.** Read-only WebDAV and CardDAV adapters cover Marketplace share discovery, folder ownership, isolated downloads, and exact account profile lookup. Live verification requires owner approval.
 4. **Telegram integration and onboarding.** Register users, verify Nextcloud account and Telegram chat associations, and resolve recipients through deterministic software.
 5. **Photo preparation.** Crop, align, rotate, resize, and remove sensitive metadata from derived copies. Preserve originals.
 6. **AI listing generation.** Recognize products and draft concise English and German titles and descriptions from visible and user-confirmed facts.
