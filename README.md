@@ -54,3 +54,19 @@ Import these interfaces from `marketplace_agent.nextcloud`.
 `NextcloudError` is the base exception for expected integration failures. Share owner IDs identify the folder owner. Uploader identity remains unknown. For deployment compatibility checks, follow the [manual Nextcloud verification procedure](docs/nextcloud-verification.md) after obtaining explicit owner approval.
 
 See the protocol references for [Nextcloud WebDAV metadata](https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/basic.html) and the [Nextcloud system address book](https://docs.nextcloud.com/server/stable/admin_manual/occ_database.html).
+
+## Telegram interface
+
+Inject `TELEGRAM_BOT_TOKEN` from an approved secret store into the process environment before constructing `TelegramClient`. Import the client and its exceptions from `marketplace_agent.telegram`.
+
+| Interface | Use |
+| --- | --- |
+| `TelegramClient().get_me()` | Verify bot authentication. Returns `None` on success. |
+| `client.get_updates(offset=None)` | Fetch one batch of new private text messages. Each message contains an integer update ID, an integer chat ID, and the text. |
+| `client.send_message(authorized_chat_id=chat_id, text=text)` | Send plain text once to the private chat ID authorized by the caller. Returns `None` on success. |
+
+An `UpdateBatch` includes the next offset for the entire batch, including filtered updates. Pass that offset after processing the batch to confirm earlier updates. An empty API batch returns `next_offset=None`. The caller manages offsets, account association, and recipient authorization. Receiving a private message establishes only that the chat sent it.
+
+Requests use HTTPS with certificate and hostname verification and a 10-second socket timeout. Catch `TelegramError` for sanitized failures. `TelegramRateLimitError.retry_after` contains Telegram's wait time in seconds when available. If a send fails with a network error or an invalid response, check delivery before attempting another send.
+
+See the [Telegram Bot API](https://core.telegram.org/bots/api) and the [owner-approved manual verification procedure](docs/telegram-verification.md).
